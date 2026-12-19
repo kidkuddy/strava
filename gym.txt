@@ -1,0 +1,9 @@
+# Your gym's exercise names -> Strava exercise type.
+# Format: name, other name = STRAVA_TYPE   (names are case-insensitive)
+# Browse Strava's types: strava ls --all [word]. Rebuild after editing.
+
+butterfly, pec deck = PEC_DECK_BUTTERFLY
+row, chest supported row = MACHINE_CHEST_SUPPORTED_ROW
+pushdown, triceps pushdown = CABLE_TRICEPS_PUSHDOWN
+lateral, lateral raise = LATERAL_RAISE_GENERIC
+leg raises, leg raise = LEG_RAISE_PARALLEL_BARS

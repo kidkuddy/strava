@@ -1,0 +1,215 @@
+package main
+
+import (
+	"fmt"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// A session file is written like gym notes:
+//
+//	Title Push day          (optional; defaults to "Morning Weight Training" etc.)
+//	Date 2026-12-18         (optional when the file is named 2026-12-18.txt)
+//	Start 11:46AM
+//	Butterfly
+//	30kg x15
+//	15kg x12 right          (words after the reps are a note, listed in the description)
+//	Leg raises
+//	x20                     (no weight: bodyweight)
+//	60s                     (timed set, e.g. plank)
+//	End 12:25PM
+type Session struct {
+	Title      string
+	Start, End time.Time
+	Exercises  []Exercise
+}
+
+type Exercise struct {
+	Name, Type string
+	Sets       []SetLine
+}
+
+type SetLine struct {
+	Weight   float64 // kg, 0 = bodyweight
+	Reps     int
+	Duration int // seconds
+	Note     string
+}
+
+var (
+	repsRe     = regexp.MustCompile(`(?i)^(?:(\d+(?:[.,]\d+)?)\s*kg\s*)?x\s*(\d+)\s*(.*)$`)
+	durationRe = regexp.MustCompile(`(?i)^(\d+)\s*(s|sec|min)\b\s*(.*)$`)
+	keyRe      = regexp.MustCompile(`(?i)^(title|date|start|end)\s+(.+)$`)
+)
+
+func parseClock(day time.Time, s string) (time.Time, error) {
+	s = strings.ToUpper(strings.ReplaceAll(s, " ", ""))
+	for _, layout := range []string{"3:04PM", "15:04"} {
+		if t, err := time.Parse(layout, s); err == nil {
+			return time.Date(day.Year(), day.Month(), day.Day(), t.Hour(), t.Minute(), 0, 0, time.Local), nil
+		}
+	}
+	return time.Time{}, fmt.Errorf("bad time %q (use 11:46AM or 11:46)", s)
+}
+
+func ParseSession(path, text string) (*Session, error) {
+	s := &Session{}
+	var date, start, end string
+	if d, err := time.Parse("2006-01-02", strings.TrimSuffix(filepath.Base(path), filepath.Ext(path))); err == nil {
+		date = d.Format("2006-01-02")
+	}
+	for i, raw := range strings.Split(text, "\n") {
+		line := strings.TrimSpace(raw)
+		bad := func(err error) (*Session, error) { return nil, fmt.Errorf("%s line %d %q: %w", path, i+1, line, err) }
+		switch {
+		case line == "" || strings.HasPrefix(line, "#"):
+		case keyRe.MatchString(line):
+			m := keyRe.FindStringSubmatch(line)
+			switch strings.ToLower(m[1]) {
+			case "title":
+				s.Title = m[2]
+			case "date":
+				date = m[2]
+			case "start":
+				start = m[2]
+			case "end":
+				end = m[2]
+			}
+		case repsRe.MatchString(line) || durationRe.MatchString(line):
+			if len(s.Exercises) == 0 {
+				return bad(fmt.Errorf("set before any exercise name"))
+			}
+			var set SetLine
+			if m := repsRe.FindStringSubmatch(line); m != nil {
+				if m[1] != "" {
+					set.Weight, _ = strconv.ParseFloat(strings.ReplaceAll(m[1], ",", "."), 64)
+				}
+				set.Reps, _ = strconv.Atoi(m[2])
+				set.Note = m[3]
+			} else {
+				m := durationRe.FindStringSubmatch(line)
+				set.Duration, _ = strconv.Atoi(m[1])
+				if strings.EqualFold(m[2], "min") {
+					set.Duration *= 60
+				}
+				set.Note = m[3]
+			}
+			ex := &s.Exercises[len(s.Exercises)-1]
+			ex.Sets = append(ex.Sets, set)
+		default:
+			typ, err := resolve(line)
+			if err != nil {
+				return bad(err)
+			}
+			s.Exercises = append(s.Exercises, Exercise{Name: line, Type: typ})
+		}
+	}
+
+	day, err := time.ParseInLocation("2006-01-02", date, time.Local)
+	if err != nil {
+		return nil, fmt.Errorf("%s: no date: name the file YYYY-MM-DD.txt or add a 'Date 2026-12-18' line", path)
+	}
+	if start == "" || end == "" {
+		return nil, fmt.Errorf("%s: needs both a Start and an End line", path)
+	}
+	if s.Start, err = parseClock(day, start); err != nil {
+		return nil, fmt.Errorf("%s: Start: %w", path, err)
+	}
+	if s.End, err = parseClock(day, end); err != nil {
+		return nil, fmt.Errorf("%s: End: %w", path, err)
+	}
+	if !s.End.After(s.Start) {
+		return nil, fmt.Errorf("%s: End %s is not after Start %s (AM/PM mix-up?)", path, end, start)
+	}
+	for _, ex := range s.Exercises {
+		if len(ex.Sets) == 0 {
+			return nil, fmt.Errorf("%s: %s has no sets", path, ex.Name)
+		}
+	}
+	if len(s.Exercises) == 0 {
+		return nil, fmt.Errorf("%s: no exercises", path)
+	}
+	if s.Title == "" {
+		s.Title = defaultTitle(s.Start)
+	}
+	return s, nil
+}
+
+// defaultTitle mimics Strava's own naming.
+func defaultTitle(t time.Time) string {
+	part := "Night"
+	switch h := t.Hour(); {
+	case h >= 5 && h < 12:
+		part = "Morning"
+	case h >= 12 && h < 17:
+		part = "Afternoon"
+	case h >= 17 && h < 21:
+		part = "Evening"
+	}
+	return part + " Weight Training"
+}
+
+// Workout is Strava's JSON strength upload format.
+type Workout struct {
+	Version     string    `json:"version"`
+	StartTime   string    `json:"start_time"`
+	UTCOffset   int       `json:"utc_offset"`
+	ElapsedTime int       `json:"elapsed_time"`
+	Sets        []SetJSON `json:"sets"`
+}
+
+type SetJSON struct {
+	ExerciseType string  `json:"exercise_type"`
+	Repetitions  int     `json:"repetitions,omitempty"`
+	Weight       float64 `json:"weight,omitempty"`
+	Duration     int     `json:"duration,omitempty"`
+}
+
+func (s *Session) Workout() Workout {
+	_, offset := s.Start.Zone()
+	w := Workout{
+		Version: "1.0",
+		// Strava fails to process "+01:00" style times; only UTC ("Z") works.
+		StartTime:   s.Start.UTC().Format(time.RFC3339),
+		UTCOffset:   offset,
+		ElapsedTime: int(s.End.Sub(s.Start).Seconds()),
+	}
+	for _, ex := range s.Exercises {
+		for _, set := range ex.Sets {
+			w.Sets = append(w.Sets, SetJSON{ExerciseType: ex.Type, Repetitions: set.Reps, Weight: set.Weight, Duration: set.Duration})
+		}
+	}
+	return w
+}
+
+// Description lists set notes ("Butterfly: 15kg x12 right"); empty when there are none.
+func (s *Session) Description() string {
+	var lines []string
+	for _, ex := range s.Exercises {
+		for _, set := range ex.Sets {
+			if set.Note != "" {
+				lines = append(lines, fmt.Sprintf("%s: %s %s", ex.Name, set, set.Note))
+			}
+		}
+	}
+	return strings.Join(lines, "\n")
+}
+
+// ExternalID lets Strava spot the same session uploaded twice.
+func (s *Session) ExternalID() string { return "strava-cli-" + s.Start.Format("2006-01-02T1504") }
+
+func (set SetLine) String() string {
+	var b strings.Builder
+	if set.Weight > 0 {
+		b.WriteString(strconv.FormatFloat(set.Weight, 'f', -1, 64) + "kg ")
+	}
+	if set.Duration > 0 {
+		b.WriteString(fmt.Sprintf("%ds", set.Duration))
+	} else {
+		b.WriteString(fmt.Sprintf("x%d", set.Reps))
+	}
+	return b.String()
+}

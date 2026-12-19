@@ -1,0 +1,184 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"io"
+	"log"
+	"mime/multipart"
+	"net/http"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"time"
+)
+
+// ponytail: base URL moves to https://api-v3.strava.com from 2027-01-04; swap this line then
+const api = "https://www.strava.com/api/v3"
+const oauth = "https://www.strava.com/oauth"
+const port = "8723"
+
+// Secrets live outside the repo.
+var configDir = func() string { h, _ := os.UserHomeDir(); return filepath.Join(h, ".config", "strava") }()
+
+type App struct {
+	ClientID     string `json:"client_id"`
+	ClientSecret string `json:"client_secret"`
+}
+
+type Tokens struct {
+	AccessToken  string `json:"access_token"`
+	RefreshToken string `json:"refresh_token"`
+	ExpiresAt    int64  `json:"expires_at"`
+}
+
+func readJSON(name, hint string, v any) {
+	b, err := os.ReadFile(filepath.Join(configDir, name))
+	if err != nil {
+		log.Fatalf("%v\n%s", err, hint)
+	}
+	if err := json.Unmarshal(b, v); err != nil {
+		log.Fatalf("parse %s: %v", name, err)
+	}
+}
+
+func app() App {
+	var a App
+	readJSON("app.json", "create it with client_id and client_secret from https://www.strava.com/settings/api", &a)
+	return a
+}
+
+func saveTokens(t Tokens) {
+	b, _ := json.Marshal(t)
+	if err := os.WriteFile(filepath.Join(configDir, "tokens.json"), b, 0o600); err != nil {
+		log.Fatal(err)
+	}
+}
+
+// do sends req, fails loudly on a non-2xx answer, and decodes the JSON body into out.
+func do(req *http.Request, out any) {
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer res.Body.Close()
+	body, _ := io.ReadAll(res.Body)
+	if res.StatusCode >= 300 {
+		log.Fatalf("%s %s -> %d: %s", req.Method, req.URL.Path, res.StatusCode, body)
+	}
+	if err := json.Unmarshal(body, out); err != nil {
+		log.Fatalf("%s %s: %v: %s", req.Method, req.URL.Path, err, body)
+	}
+}
+
+func postForm(u string, form url.Values, out any) {
+	req, _ := http.NewRequest("POST", u, strings.NewReader(form.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	do(req, out)
+}
+
+func call(method, path string, body io.Reader, contentType string, out any) {
+	req, _ := http.NewRequest(method, api+path, body)
+	req.Header.Set("Authorization", "Bearer "+token())
+	if contentType != "" {
+		req.Header.Set("Content-Type", contentType)
+	}
+	do(req, out)
+}
+
+func auth() {
+	a := app()
+	u := oauth + "/authorize?" + url.Values{
+		"client_id": {a.ClientID}, "redirect_uri": {"http://localhost:" + port + "/cb"},
+		"response_type": {"code"}, "approval_prompt": {"force"},
+		"scope": {"activity:write,activity:read_all"},
+	}.Encode()
+
+	got := make(chan url.Values, 1)
+	http.HandleFunc("/cb", func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintln(w, "Done. Back to the terminal.")
+		select {
+		case got <- r.URL.Query():
+		default:
+		}
+	})
+	go func() { log.Fatal(http.ListenAndServe("localhost:"+port, nil)) }()
+
+	fmt.Println("Approve in the browser:", u)
+	exec.Command("open", u).Run()
+	q := <-got
+
+	if e := q.Get("error"); e != "" {
+		log.Fatal("denied: ", e)
+	}
+	if !strings.Contains(q.Get("scope"), "activity:write") {
+		log.Fatalf("upload permission was unticked (granted: %s); run auth again and leave it ticked", q.Get("scope"))
+	}
+	var t Tokens
+	postForm(oauth+"/token", url.Values{"client_id": {a.ClientID}, "client_secret": {a.ClientSecret},
+		"code": {q.Get("code")}, "grant_type": {"authorization_code"}}, &t)
+	saveTokens(t)
+	fmt.Println("saved", filepath.Join(configDir, "tokens.json"))
+}
+
+func token() string {
+	var t Tokens
+	readJSON("tokens.json", "run: strava auth", &t)
+	if t.ExpiresAt < time.Now().Unix()+60 { // access tokens last 6h; each refresh rotates the refresh token
+		a := app()
+		postForm(oauth+"/token", url.Values{"client_id": {a.ClientID}, "client_secret": {a.ClientSecret},
+			"grant_type": {"refresh_token"}, "refresh_token": {t.RefreshToken}}, &t)
+		saveTokens(t)
+	}
+	return t.AccessToken
+}
+
+// upload sends a workout in Strava's JSON strength format and returns the new activity's id.
+func upload(workout []byte, name, description, externalID, visibility string) int64 {
+	var buf bytes.Buffer
+	mw := multipart.NewWriter(&buf)
+	for k, v := range map[string]string{
+		"data_type": "json", "sport_type": "WeightTraining", "name": name,
+		"description": description, "external_id": externalID,
+	} {
+		mw.WriteField(k, v)
+	}
+	f, _ := mw.CreateFormFile("file", "workout.json")
+	f.Write(workout)
+	mw.Close()
+
+	var up struct {
+		IDStr      string `json:"id_str"`
+		Status     string `json:"status"`
+		Error      string `json:"error"`
+		ActivityID int64  `json:"activity_id"`
+	}
+	call("POST", "/uploads", &buf, mw.FormDataContentType(), &up)
+	for {
+		fmt.Println("upload:", up.Status)
+		if up.Error != "" {
+			log.Fatal("upload failed: ", up.Error)
+		}
+		if up.ActivityID != 0 {
+			break
+		}
+		time.Sleep(2 * time.Second) // Strava asks for at most one poll a second
+		call("GET", "/uploads/"+up.IDStr, nil, "", &up)
+	}
+
+	var act struct {
+		Visibility string `json:"visibility"`
+	}
+	// The upload form's visibility field is ignored, so set it once the activity exists.
+	if visibility != "everyone" {
+		call("PUT", fmt.Sprintf("/activities/%d", up.ActivityID),
+			strings.NewReader(`{"visibility":"`+visibility+`"}`), "application/json", &act)
+		if act.Visibility != visibility {
+			fmt.Printf("WARNING: activity is %q, not %q. Change it by hand.\n", act.Visibility, visibility)
+		}
+	}
+	return up.ActivityID
+}
