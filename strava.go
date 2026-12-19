@@ -2,6 +2,8 @@ package main
 
 import (
 	"bytes"
+	"crypto/rand"
+	"crypto/subtle"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -91,14 +93,21 @@ func call(method, path string, body io.Reader, contentType string, out any) {
 
 func auth() {
 	a := app()
+	// state ties the callback to this run, so another page can't feed us a code for its own account.
+	state := rand.Text()
 	u := oauth + "/authorize?" + url.Values{
 		"client_id": {a.ClientID}, "redirect_uri": {"http://localhost:" + port + "/cb"},
 		"response_type": {"code"}, "approval_prompt": {"force"},
-		"scope": {"activity:write,activity:read_all"},
+		"scope": {"activity:write,activity:read_all"}, "state": {state},
 	}.Encode()
 
 	got := make(chan url.Values, 1)
 	http.HandleFunc("/cb", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet ||
+			subtle.ConstantTimeCompare([]byte(r.URL.Query().Get("state")), []byte(state)) != 1 {
+			http.Error(w, "state mismatch", http.StatusForbidden)
+			return
+		}
 		fmt.Fprintln(w, "Done. Back to the terminal.")
 		select {
 		case got <- r.URL.Query():
