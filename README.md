@@ -8,13 +8,14 @@ go build -o strava .
 ./strava auth                      # once
 ./strava ls                        # your gym's exercise names
 ./strava ls --all row              # Strava's exercise names containing "row"
-./strava show sessions/2026-12-18.txt
+./strava show examples/2026-01-05.txt
 ./strava log  sessions/2026-12-18.txt
 ```
 
 ## Session files
 
-One file per session in `sessions/`, named `YYYY-MM-DD.txt`:
+One file per session in `sessions/` (git-ignored, your data stays local), named
+`YYYY-MM-DD.txt`. See `examples/` for a full one:
 
 ```
 Title Push day        # optional, else "Morning Weight Training" etc.

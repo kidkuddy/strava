@@ -16,14 +16,14 @@ func TestGymTypesExistInStrava(t *testing.T) {
 	}
 }
 
-func TestParseRealSession(t *testing.T) {
-	b, _ := os.ReadFile("sessions/2026-12-18.txt")
-	s, err := ParseSession("sessions/2026-12-18.txt", string(b))
+func TestParseExampleSession(t *testing.T) {
+	b, _ := os.ReadFile("examples/2026-01-05.txt")
+	s, err := ParseSession("examples/2026-01-05.txt", string(b))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := s.End.Sub(s.Start).Minutes(); got != 39 {
-		t.Errorf("duration = %v min, want 39", got)
+	if got := s.End.Sub(s.Start).Minutes(); got != 35 {
+		t.Errorf("duration = %v min, want 35", got)
 	}
 	var sets, reps int
 	var volume float64
@@ -32,14 +32,14 @@ func TestParseRealSession(t *testing.T) {
 			sets, reps, volume = sets+1, reps+set.Reps, volume+set.Weight*float64(set.Reps)
 		}
 	}
-	if sets != 17 || reps != 230 || volume != 6405 {
-		t.Errorf("sets/reps/volume = %d/%d/%v, want 17/230/6405", sets, reps, volume)
+	if sets != 7 || reps != 93 || volume != 1770 {
+		t.Errorf("sets/reps/volume = %d/%d/%v, want 7/93/1770", sets, reps, volume)
 	}
 	if d := s.Description(); d != "Butterfly: 15kg x12 right" {
 		t.Errorf("description = %q", d)
 	}
 	j, _ := json.Marshal(s.Workout())
-	for _, want := range []string{`"elapsed_time":2340`, `Z"`, `{"exercise_type":"LEG_RAISE_PARALLEL_BARS","repetitions":20}`} {
+	for _, want := range []string{`"elapsed_time":2100`, `Z"`, `{"exercise_type":"LEG_RAISE_PARALLEL_BARS","repetitions":15}`} {
 		if !strings.Contains(string(j), want) {
 			t.Errorf("workout JSON missing %s: %s", want, j)
 		}
