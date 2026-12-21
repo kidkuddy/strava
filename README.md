@@ -67,11 +67,26 @@ syntax, comma-separated. Anything outside the block is the note.
 
 ```
 ./strava describe sessions/*.txt                  # (re)write descriptions of uploaded sessions
-./strava pull 2025-01-01 restored/                # rebuild session files from Strava
+./strava pull 2025-01-01 restored/                # rebuild session files from the cache
 ```
 
 `pull` covers weights, yoga, Pilates, padel, tennis, football and generic workouts; runs are
-left out. Bulk commands wait out Strava's rate limit (100 reads per 15 minutes) by themselves.
+left out. Commands that hit the rate limit wait for the next 15-minute window by themselves.
+
+## Cache
+
+Strava allows 100 reads per 15 minutes, so reads come from a local copy of your activities
+that never expires (`~/Library/Caches/strava/activities.json` on macOS).
+
+```
+./strava sync          # add activities that started after the newest cached one: one call
+./strava sync --all    # refetch everything, after edits or deletions made in the app
+```
+
+`recent` and `pull` read only the cache. `log` and `describe` sync first, so the duplicate
+check sees anything new, and write their own changes into the cache. An incremental sync
+only sees activities newer than the newest cached one: an old session added from the app
+or another machine needs `sync --all`.
 
 ## Setup
 

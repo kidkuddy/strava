@@ -207,19 +207,22 @@ func upload(workout []byte, name, description, externalID, visibility string) in
 type Activity struct {
 	ID          int64  `json:"id"`
 	Name        string `json:"name"`
-	Description string `json:"description"` // only in getActivity, not in lists
+	Description string `json:"description"`        // only in getActivity, not in lists
+	Detailed    bool   `json:"detailed,omitempty"` // ours: Description has been fetched
 	SportType   string `json:"sport_type"`
-	StartLocal  string `json:"start_date_local"`
+	StartDate   string `json:"start_date"`       // UTC
+	StartLocal  string `json:"start_date_local"` // local clock time with a misleading Z
 	Elapsed     int    `json:"elapsed_time"`
 	Visibility  string `json:"visibility"`
 }
 
-// activitiesSince returns your activities from t on, oldest first.
-func activitiesSince(t time.Time) []Activity {
+// activitiesAfter lists your activities that started after t (zero: all of them). Use the cache instead.
+func activitiesAfter(t time.Time) []Activity {
+	after := max(t.Unix(), 0)
 	var all []Activity
 	for page := 1; ; page++ {
 		var got []Activity
-		call("GET", fmt.Sprintf("/athlete/activities?after=%d&per_page=200&page=%d", t.Unix(), page), nil, "", &got)
+		call("GET", fmt.Sprintf("/athlete/activities?after=%d&per_page=200&page=%d", after, page), nil, "", &got)
 		if len(got) == 0 {
 			return all
 		}
