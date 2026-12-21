@@ -20,6 +20,7 @@ import (
 //	Leg raises
 //	x20                     (no weight: bodyweight)
 //	60s                     (timed set, e.g. plank)
+//	1200s 3800m             (timed set with a distance, or just "700m")
 //	End 12:25PM
 //
 // A class has no exercises, just a sport: "Sport Yoga" (or Pilates, ...) with Start and End.
@@ -40,13 +41,15 @@ type SetLine struct {
 	Weight   float64 // kg, 0 = bodyweight
 	Reps     int
 	Duration int // seconds
+	Distance int // meters
 	Note     string
 }
 
 var (
 	repsRe     = regexp.MustCompile(`(?i)^(?:(\d+(?:[.,]\d+)?)\s*kg\s*)?x\s*(\d+)\s*(.*)$`)
 	fileDateRe = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}`)
-	durationRe = regexp.MustCompile(`(?i)^(\d+)\s*(s|sec|min)\b\s*(.*)$`)
+	durationRe = regexp.MustCompile(`(?i)^(\d+)\s*(s|sec|min)\b(?:\s*(\d+)\s*m\b)?\s*(.*)$`)
+	distanceRe = regexp.MustCompile(`(?i)^(\d+)\s*m$`)
 	keyRe      = regexp.MustCompile(`(?i)^(title|date|sport|note|start|end)\s+(.+)$`)
 )
 
@@ -86,7 +89,7 @@ func ParseSession(path, text string) (*Session, error) {
 			case "end":
 				end = m[2]
 			}
-		case repsRe.MatchString(line) || durationRe.MatchString(line):
+		case repsRe.MatchString(line) || durationRe.MatchString(line) || distanceRe.MatchString(line):
 			if len(s.Exercises) == 0 {
 				return bad(fmt.Errorf("set before any exercise name"))
 			}
@@ -97,13 +100,16 @@ func ParseSession(path, text string) (*Session, error) {
 				}
 				set.Reps, _ = strconv.Atoi(m[2])
 				set.Note = m[3]
+			} else if m := distanceRe.FindStringSubmatch(line); m != nil {
+				set.Distance, _ = strconv.Atoi(m[1])
 			} else {
 				m := durationRe.FindStringSubmatch(line)
 				set.Duration, _ = strconv.Atoi(m[1])
 				if strings.EqualFold(m[2], "min") {
 					set.Duration *= 60
 				}
-				set.Note = m[3]
+				set.Distance, _ = strconv.Atoi(m[3])
+				set.Note = m[4]
 			}
 			ex := &s.Exercises[len(s.Exercises)-1]
 			ex.Sets = append(ex.Sets, set)
@@ -128,6 +134,9 @@ func ParseSession(path, text string) (*Session, error) {
 	}
 	if s.End, err = parseClock(day, end); err != nil {
 		return nil, fmt.Errorf("%s: End: %w", path, err)
+	}
+	if s.Start.Hour() >= 21 && s.End.Hour() < 5 { // late session that ran past midnight
+		s.End = s.End.AddDate(0, 0, 1)
 	}
 	if !s.End.After(s.Start) {
 		return nil, fmt.Errorf("%s: End %s is not after Start %s (AM/PM mix-up?)", path, end, start)
@@ -177,6 +186,7 @@ type SetJSON struct {
 	Repetitions  int     `json:"repetitions,omitempty"`
 	Weight       float64 `json:"weight,omitempty"`
 	Duration     int     `json:"duration,omitempty"`
+	Distance     int     `json:"distance,omitempty"`
 }
 
 func (s *Session) Workout() Workout {
@@ -190,7 +200,7 @@ func (s *Session) Workout() Workout {
 	}
 	for _, ex := range s.Exercises {
 		for _, set := range ex.Sets {
-			w.Sets = append(w.Sets, SetJSON{ExerciseType: ex.Type, Repetitions: set.Reps, Weight: set.Weight, Duration: set.Duration})
+			w.Sets = append(w.Sets, SetJSON{ExerciseType: ex.Type, Repetitions: set.Reps, Weight: set.Weight, Duration: set.Duration, Distance: set.Distance})
 		}
 	}
 	return w
@@ -221,9 +231,13 @@ func (set SetLine) String() string {
 		b.WriteString(strconv.FormatFloat(set.Weight, 'f', -1, 64) + "kg ")
 	}
 	if set.Duration > 0 {
-		b.WriteString(fmt.Sprintf("%ds", set.Duration))
-	} else {
-		b.WriteString(fmt.Sprintf("x%d", set.Reps))
+		fmt.Fprintf(&b, "%ds ", set.Duration)
 	}
-	return b.String()
+	if set.Distance > 0 {
+		fmt.Fprintf(&b, "%dm ", set.Distance)
+	}
+	if set.Reps > 0 {
+		fmt.Fprintf(&b, "x%d", set.Reps)
+	}
+	return strings.TrimSpace(b.String())
 }

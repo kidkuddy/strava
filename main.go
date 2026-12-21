@@ -4,7 +4,7 @@
 //	strava ls [word]           your gym's exercise names (gym.txt)
 //	strava ls --all [word]     every exercise Strava knows
 //	strava show FILE           parse a session file and print what would be uploaded
-//	strava log FILE            upload a session file to Strava
+//	strava log FILE...         upload session files to Strava, skipping ones already there
 //	strava recent [DATE]       list your Strava activities since DATE (default: last 30 days)
 //
 // Secrets live in ~/.config/strava/: app.json {"client_id", "client_secret"} from
@@ -28,7 +28,7 @@ const usage = `usage:
   strava ls [word]           your gym's exercise names
   strava ls --all [word]     every exercise Strava knows
   strava show FILE           print what would be uploaded
-  strava log FILE            upload a session to Strava
+  strava log FILE...         upload sessions to Strava, skipping ones already there
   strava recent [DATE]       list your activities since DATE (YYYY-MM-DD, default 30 days)`
 
 func main() {
@@ -46,22 +46,10 @@ func main() {
 	case "show":
 		show(load(args[1]))
 	case "log":
-		s := load(args[1])
-		show(s)
-		// Strava can't delete through the API, so never post the same session twice.
-		for _, a := range activitiesSince(s.Start.Add(-time.Minute)) {
-			if a.SportType == s.Sport && strings.HasPrefix(a.StartLocal, s.Start.Format("2006-01-02T15:04")) {
-				log.Fatalf("already on Strava: https://www.strava.com/activities/%d", a.ID)
-			}
+		if len(os.Args) < 3 {
+			log.Fatal(usage)
 		}
-		var id int64
-		if s.IsClass() {
-			id = create(s, visibility)
-		} else {
-			b, _ := json.Marshal(s.Workout())
-			id = upload(b, s.Title, s.Description(), s.ExternalID(), visibility)
-		}
-		fmt.Printf("https://www.strava.com/activities/%d\n", id)
+		logSessions(os.Args[2:])
 	case "recent":
 		since := time.Now().AddDate(0, 0, -30)
 		if args[1] != "" {
@@ -76,6 +64,39 @@ func main() {
 		}
 	default:
 		log.Fatal(usage)
+	}
+}
+
+// logSessions uploads session files, skipping any already on Strava: the API can't delete duplicates.
+func logSessions(paths []string) {
+	var sessions []*Session // parse everything first, so a bad file stops the run before any upload
+	first := time.Now()
+	for _, p := range paths {
+		s := load(p)
+		sessions = append(sessions, s)
+		if s.Start.Before(first) {
+			first = s.Start
+		}
+	}
+	key := func(sport, start string) string { return sport + " " + start[:len("2006-01-02T15:04")] }
+	posted := map[string]int64{}
+	for _, a := range activitiesSince(first.Add(-time.Minute)) {
+		posted[key(a.SportType, a.StartLocal)] = a.ID
+	}
+	for _, s := range sessions {
+		show(s)
+		k := key(s.Sport, s.Start.Format("2006-01-02T15:04"))
+		if id := posted[k]; id != 0 {
+			fmt.Printf("already on Strava: https://www.strava.com/activities/%d\n", id)
+			continue
+		}
+		if s.IsClass() {
+			posted[k] = create(s, visibility)
+		} else {
+			b, _ := json.Marshal(s.Workout())
+			posted[k] = upload(b, s.Title, s.Description(), s.ExternalID(), visibility)
+		}
+		fmt.Printf("https://www.strava.com/activities/%d\n", posted[k])
 	}
 }
 
