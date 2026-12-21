@@ -53,6 +53,30 @@ var (
 	keyRe      = regexp.MustCompile(`(?i)^(title|date|sport|note|start|end)\s+(.+)$`)
 )
 
+// parseSet reads "40kg x12 note", "60s", "1200s 3800m" or "700m".
+func parseSet(line string) (SetLine, bool) {
+	var set SetLine
+	if m := repsRe.FindStringSubmatch(line); m != nil {
+		if m[1] != "" {
+			set.Weight, _ = strconv.ParseFloat(strings.ReplaceAll(m[1], ",", "."), 64)
+		}
+		set.Reps, _ = strconv.Atoi(m[2])
+		set.Note = m[3]
+	} else if m := distanceRe.FindStringSubmatch(line); m != nil {
+		set.Distance, _ = strconv.Atoi(m[1])
+	} else if m := durationRe.FindStringSubmatch(line); m != nil {
+		set.Duration, _ = strconv.Atoi(m[1])
+		if strings.EqualFold(m[2], "min") {
+			set.Duration *= 60
+		}
+		set.Distance, _ = strconv.Atoi(m[3])
+		set.Note = m[4]
+	} else {
+		return set, false
+	}
+	return set, true
+}
+
 func parseClock(day time.Time, s string) (time.Time, error) {
 	s = strings.ToUpper(strings.ReplaceAll(s, " ", ""))
 	for _, layout := range []string{"3:04PM", "15:04"} {
@@ -93,24 +117,7 @@ func ParseSession(path, text string) (*Session, error) {
 			if len(s.Exercises) == 0 {
 				return bad(fmt.Errorf("set before any exercise name"))
 			}
-			var set SetLine
-			if m := repsRe.FindStringSubmatch(line); m != nil {
-				if m[1] != "" {
-					set.Weight, _ = strconv.ParseFloat(strings.ReplaceAll(m[1], ",", "."), 64)
-				}
-				set.Reps, _ = strconv.Atoi(m[2])
-				set.Note = m[3]
-			} else if m := distanceRe.FindStringSubmatch(line); m != nil {
-				set.Distance, _ = strconv.Atoi(m[1])
-			} else {
-				m := durationRe.FindStringSubmatch(line)
-				set.Duration, _ = strconv.Atoi(m[1])
-				if strings.EqualFold(m[2], "min") {
-					set.Duration *= 60
-				}
-				set.Distance, _ = strconv.Atoi(m[3])
-				set.Note = m[4]
-			}
+			set, _ := parseSet(line)
 			ex := &s.Exercises[len(s.Exercises)-1]
 			ex.Sets = append(ex.Sets, set)
 		default:
@@ -206,20 +213,89 @@ func (s *Session) Workout() Workout {
 	return w
 }
 
-// Description is the session note, then set notes ("Butterfly: 15kg x12 right"); empty when there are none.
+// The activity description carries the sets, because Strava's API can't return them:
+//
+//	<note>
+//
+//	BEGIN SETS
+//	Butterfly = PEC_DECK_BUTTERFLY: 30kg x15, 40kg x12, 15kg x12 right
+//	Leg raises = LEG_RAISE_PARALLEL_BARS: x20, x15
+//	END SETS
+const beginSets, endSets = "BEGIN SETS", "END SETS"
+
+var setsLineRe = regexp.MustCompile(`^(.+?) = ([A-Z_]+): (.+)$`)
+
+// Description is the session note, then the sets block; classes have no block.
 func (s *Session) Description() string {
-	var lines []string
+	var parts []string
 	if s.Note != "" {
-		lines = append(lines, s.Note)
+		parts = append(parts, s.Note)
 	}
-	for _, ex := range s.Exercises {
-		for _, set := range ex.Sets {
-			if set.Note != "" {
-				lines = append(lines, fmt.Sprintf("%s: %s %s", ex.Name, set, set.Note))
+	if len(s.Exercises) > 0 {
+		lines := []string{beginSets}
+		for _, ex := range s.Exercises {
+			var sets []string
+			for _, set := range ex.Sets {
+				sets = append(sets, strings.TrimSpace(set.String()+" "+strings.ReplaceAll(set.Note, ",", ";")))
 			}
+			lines = append(lines, fmt.Sprintf("%s = %s: %s", ex.Name, ex.Type, strings.Join(sets, ", ")))
+		}
+		parts = append(parts, strings.Join(append(lines, endSets), "\n"))
+	}
+	return strings.Join(parts, "\n\n")
+}
+
+// ParseDescription splits a description written by Description back into the note and the exercises.
+func ParseDescription(desc string) (note string, exercises []Exercise, err error) {
+	before, rest, found := strings.Cut(desc, beginSets)
+	if !found {
+		return strings.TrimSpace(desc), nil, nil
+	}
+	block, after, found := strings.Cut(rest, endSets)
+	if !found {
+		return "", nil, fmt.Errorf("%s without %s", beginSets, endSets)
+	}
+	for _, line := range strings.Split(strings.TrimSpace(block), "\n") {
+		m := setsLineRe.FindStringSubmatch(strings.TrimSpace(line))
+		if m == nil {
+			return "", nil, fmt.Errorf("bad line in sets block: %q", line)
+		}
+		ex := Exercise{Name: m[1], Type: m[2]}
+		for _, raw := range strings.Split(m[3], ", ") {
+			set, ok := parseSet(strings.TrimSpace(raw))
+			if !ok {
+				return "", nil, fmt.Errorf("bad set %q in %q", raw, line)
+			}
+			ex.Sets = append(ex.Sets, set)
+		}
+		exercises = append(exercises, ex)
+	}
+	return strings.TrimSpace(before + after), exercises, nil
+}
+
+// Text writes the session back as a session file.
+func (s *Session) Text() string {
+	var b strings.Builder
+	if s.Sport != "WeightTraining" {
+		fmt.Fprintf(&b, "Sport %s\n", s.Sport)
+	}
+	fmt.Fprintf(&b, "Title %s\n", s.Title)
+	if s.Note != "" {
+		fmt.Fprintf(&b, "Note %s\n", strings.Join(strings.Fields(s.Note), " "))
+	}
+	fmt.Fprintf(&b, "Start %s\n", s.Start.Format("15:04"))
+	for _, ex := range s.Exercises {
+		name := ex.Name // keep your name when it still means the same exercise
+		if typ, err := resolve(name); err != nil || typ != ex.Type {
+			name = strings.ToLower(strings.ReplaceAll(ex.Type, "_", " "))
+		}
+		fmt.Fprintf(&b, "%s\n", name)
+		for _, set := range ex.Sets {
+			fmt.Fprintf(&b, "%s\n", strings.TrimSpace(set.String()+" "+set.Note))
 		}
 	}
-	return strings.Join(lines, "\n")
+	fmt.Fprintf(&b, "End %s\n", s.End.Format("15:04"))
+	return b.String()
 }
 
 // ExternalID lets Strava spot the same session uploaded twice.

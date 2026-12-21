@@ -61,6 +61,7 @@ func saveTokens(t Tokens) {
 }
 
 // do sends req, fails loudly on a non-2xx answer, and decodes the JSON body into out.
+// On Strava's rate limit (100 reads per 15 min) it waits for the next quarter hour and retries.
 func do(req *http.Request, out any) {
 	res, err := http.DefaultClient.Do(req)
 	if err != nil {
@@ -68,6 +69,17 @@ func do(req *http.Request, out any) {
 	}
 	defer res.Body.Close()
 	body, _ := io.ReadAll(res.Body)
+	if res.StatusCode == http.StatusTooManyRequests && (req.Body == nil || req.GetBody != nil) {
+		wait := time.Until(time.Now().Truncate(15 * time.Minute).Add(15*time.Minute + 5*time.Second))
+		fmt.Fprintf(os.Stderr, "Strava rate limit reached, waiting %s\n", wait.Round(time.Second))
+		time.Sleep(wait)
+		retry := req.Clone(req.Context())
+		if req.GetBody != nil {
+			retry.Body, _ = req.GetBody()
+		}
+		do(retry, out)
+		return
+	}
 	if res.StatusCode >= 300 {
 		log.Fatalf("%s %s -> %d: %s", req.Method, req.URL.Path, res.StatusCode, body)
 	}
@@ -193,12 +205,13 @@ func upload(workout []byte, name, description, externalID, visibility string) in
 }
 
 type Activity struct {
-	ID         int64  `json:"id"`
-	Name       string `json:"name"`
-	SportType  string `json:"sport_type"`
-	StartLocal string `json:"start_date_local"`
-	Elapsed    int    `json:"elapsed_time"`
-	Visibility string `json:"visibility"`
+	ID          int64  `json:"id"`
+	Name        string `json:"name"`
+	Description string `json:"description"` // only in getActivity, not in lists
+	SportType   string `json:"sport_type"`
+	StartLocal  string `json:"start_date_local"`
+	Elapsed     int    `json:"elapsed_time"`
+	Visibility  string `json:"visibility"`
 }
 
 // activitiesSince returns your activities from t on, oldest first.
@@ -227,4 +240,16 @@ func create(s *Session, visibility string) int64 {
 	var a Activity
 	call("POST", "/activities", strings.NewReader(form.Encode()), "application/x-www-form-urlencoded", &a)
 	return a.ID
+}
+
+func getActivity(id int64) Activity {
+	var a Activity
+	call("GET", fmt.Sprintf("/activities/%d", id), nil, "", &a)
+	return a
+}
+
+func setDescription(id int64, description string) {
+	b, _ := json.Marshal(map[string]string{"description": description})
+	var a Activity
+	call("PUT", fmt.Sprintf("/activities/%d", id), bytes.NewReader(b), "application/json", &a)
 }

@@ -35,7 +35,7 @@ func TestParseExampleSession(t *testing.T) {
 	if sets != 7 || reps != 93 || volume != 1770 {
 		t.Errorf("sets/reps/volume = %d/%d/%v, want 7/93/1770", sets, reps, volume)
 	}
-	if d := s.Description(); d != "Butterfly: 15kg x12 right" {
+	if d := s.Description(); !strings.Contains(d, "Butterfly = PEC_DECK_BUTTERFLY: 30kg x15, 40kg x12, 15kg x12 right\n") {
 		t.Errorf("description = %q", d)
 	}
 	j, _ := json.Marshal(s.Workout())
@@ -85,7 +85,7 @@ func TestTimedAndDistanceSets(t *testing.T) {
 	j, _ := json.Marshal(s.Workout().Sets)
 	want := `[{"exercise_type":"RUNNING","duration":1200,"distance":3800},{"exercise_type":"RUNNING","duration":300},` +
 		`{"exercise_type":"ROWING_MACHINE","distance":700},{"exercise_type":"PLANK_GENERIC","duration":60}]`
-	if string(j) != want || s.Description() != "Plank generic: 60s left" {
+	if string(j) != want || !strings.Contains(s.Description(), "Plank generic = PLANK_GENERIC: 60s left") {
 		t.Errorf("got %s, %q", j, s.Description())
 	}
 }
@@ -94,5 +94,30 @@ func TestPastMidnight(t *testing.T) {
 	s, err := ParseSession("2025-04-11.txt", "Sport Padel\nStart 23:13\nEnd 01:14")
 	if err != nil || s.End.Sub(s.Start).Minutes() != 121 {
 		t.Errorf("got %+v, %v", s, err)
+	}
+}
+
+// What goes into the Strava description must come back as the same session.
+func TestDescriptionRoundTrip(t *testing.T) {
+	b, _ := os.ReadFile("examples/2026-01-05.txt")
+	orig, err := ParseSession("examples/2026-01-05.txt", string(b))
+	if err != nil {
+		t.Fatal(err)
+	}
+	orig.Note = "felt strong, ok"
+	note, exercises, err := ParseDescription(orig.Description())
+	if err != nil {
+		t.Fatal(err)
+	}
+	back := &Session{Title: orig.Title, Sport: orig.Sport, Note: note, Start: orig.Start, End: orig.End, Exercises: exercises}
+	again, err := ParseSession("examples/2026-01-05.txt", back.Text())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a, b := orig.Description(), again.Description(); a != b {
+		t.Errorf("round trip changed the session:\n%s\n---\n%s", a, b)
+	}
+	if _, _, err := ParseDescription("x\nBEGIN SETS\nRow = ROW_GENERIC: 10kg x5"); err == nil {
+		t.Error("missing END SETS: no error")
 	}
 }

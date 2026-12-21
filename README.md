@@ -48,6 +48,31 @@ End 21:30
 Exercise names come from `gym.txt` (your names mapped to Strava's) or Strava's own name
 written with spaces (`goblet squat`). Add new machines to `gym.txt` and rebuild.
 
+## Sets in the description
+
+Strava's API takes sets on upload but never returns them, so every weights session's
+description ends with a plain-text copy, readable on the phone and parseable:
+
+```
+Felt strong today
+
+BEGIN SETS
+Butterfly = PEC_DECK_BUTTERFLY: 30kg x15, 40kg x12, 15kg x12 right
+Leg raises = LEG_RAISE_PARALLEL_BARS: x20, x15
+END SETS
+```
+
+One line per exercise: your name, Strava's exercise type, then the sets in session-file
+syntax, comma-separated. Anything outside the block is the note.
+
+```
+./strava describe sessions/*.txt                  # (re)write descriptions of uploaded sessions
+./strava pull 2025-01-01 restored/                # rebuild session files from Strava
+```
+
+`pull` covers weights, yoga, Pilates, padel, tennis, football and generic workouts; runs are
+left out. Bulk commands wait out Strava's rate limit (100 reads per 15 minutes) by themselves.
+
 ## Setup
 
 Create an app at https://www.strava.com/settings/api with Authorization Callback Domain

@@ -5,6 +5,8 @@
 //	strava ls --all [word]     every exercise Strava knows
 //	strava show FILE           parse a session file and print what would be uploaded
 //	strava log FILE...         upload session files to Strava, skipping ones already there
+//	strava describe FILE...    rewrite the description (note + BEGIN SETS block) of uploaded sessions
+//	strava pull DATE DIR       rebuild session files in DIR from Strava descriptions since DATE
 //	strava recent [DATE]       list your Strava activities since DATE (default: last 30 days)
 //
 // Secrets live in ~/.config/strava/: app.json {"client_id", "client_secret"} from
@@ -16,6 +18,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 )
@@ -29,6 +32,8 @@ const usage = `usage:
   strava ls --all [word]     every exercise Strava knows
   strava show FILE           print what would be uploaded
   strava log FILE...         upload sessions to Strava, skipping ones already there
+  strava describe FILE...    rewrite the Strava description of sessions already uploaded
+  strava pull DATE DIR       rebuild session files from Strava descriptions since DATE
   strava recent [DATE]       list your activities since DATE (YYYY-MM-DD, default 30 days)`
 
 func main() {
@@ -50,6 +55,20 @@ func main() {
 			log.Fatal(usage)
 		}
 		logSessions(os.Args[2:])
+	case "describe":
+		if len(os.Args) < 3 {
+			log.Fatal(usage)
+		}
+		describe(os.Args[2:])
+	case "pull":
+		if args[1] == "" || args[2] == "" {
+			log.Fatal(usage)
+		}
+		since, err := time.ParseInLocation("2006-01-02", args[1], time.Local)
+		if err != nil {
+			log.Fatal(err)
+		}
+		pull(since, args[2])
 	case "recent":
 		since := time.Now().AddDate(0, 0, -30)
 		if args[1] != "" {
@@ -69,23 +88,11 @@ func main() {
 
 // logSessions uploads session files, skipping any already on Strava: the API can't delete duplicates.
 func logSessions(paths []string) {
-	var sessions []*Session // parse everything first, so a bad file stops the run before any upload
-	first := time.Now()
-	for _, p := range paths {
-		s := load(p)
-		sessions = append(sessions, s)
-		if s.Start.Before(first) {
-			first = s.Start
-		}
-	}
-	key := func(sport, start string) string { return sport + " " + start[:len("2006-01-02T15:04")] }
-	posted := map[string]int64{}
-	for _, a := range activitiesSince(first.Add(-time.Minute)) {
-		posted[key(a.SportType, a.StartLocal)] = a.ID
-	}
+	sessions, first := loadAll(paths) // parse everything first, so a bad file stops the run before any upload
+	posted := postedSince(first)
 	for _, s := range sessions {
 		show(s)
-		k := key(s.Sport, s.Start.Format("2006-01-02T15:04"))
+		k := s.key()
 		if id := posted[k]; id != 0 {
 			fmt.Printf("already on Strava: https://www.strava.com/activities/%d\n", id)
 			continue
@@ -97,6 +104,74 @@ func logSessions(paths []string) {
 			posted[k] = upload(b, s.Title, s.Description(), s.ExternalID(), visibility)
 		}
 		fmt.Printf("https://www.strava.com/activities/%d\n", posted[k])
+	}
+}
+
+func loadAll(paths []string) ([]*Session, time.Time) {
+	var sessions []*Session
+	first := time.Now()
+	for _, p := range paths {
+		s := load(p)
+		sessions = append(sessions, s)
+		if s.Start.Before(first) {
+			first = s.Start
+		}
+	}
+	return sessions, first
+}
+
+// postedSince maps sport + start minute to the Strava activity id.
+func postedSince(t time.Time) map[string]int64 {
+	posted := map[string]int64{}
+	for _, a := range activitiesSince(t.Add(-time.Minute)) {
+		posted[a.SportType+" "+a.StartLocal[:len("2006-01-02T15:04")]] = a.ID
+	}
+	return posted
+}
+
+func (s *Session) key() string { return s.Sport + " " + s.Start.Format("2006-01-02T15:04") }
+
+func describe(paths []string) {
+	sessions, first := loadAll(paths)
+	posted := postedSince(first)
+	for _, s := range sessions {
+		id := posted[s.key()]
+		if id == 0 {
+			fmt.Println("not on Strava, skipped:", s.key())
+			continue
+		}
+		setDescription(id, s.Description())
+		fmt.Printf("https://www.strava.com/activities/%d\n", id)
+	}
+}
+
+// Sports pull rebuilds; runs, rides and hikes carry no session file.
+var pullSports = map[string]bool{"WeightTraining": true, "Workout": true, "Yoga": true, "Pilates": true,
+	"Padel": true, "Tennis": true, "Soccer": true, "HighIntensityIntervalTraining": true, "Crossfit": true}
+
+func pull(since time.Time, dir string) {
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		log.Fatal(err)
+	}
+	for _, a := range activitiesSince(since) {
+		if !pullSports[a.SportType] {
+			continue
+		}
+		start, _ := time.ParseInLocation("2006-01-02T15:04:05Z", a.StartLocal, time.Local)
+		s := &Session{Title: a.Name, Sport: a.SportType, Start: start, End: start.Add(time.Duration(a.Elapsed) * time.Second)}
+		var err error
+		if s.Note, s.Exercises, err = ParseDescription(getActivity(a.ID).Description); err != nil {
+			log.Fatalf("activity %d: %v", a.ID, err)
+		}
+		if !s.IsClass() && len(s.Exercises) == 0 {
+			fmt.Printf("no sets block, skipped: https://www.strava.com/activities/%d\n", a.ID)
+			continue
+		}
+		path := filepath.Join(dir, fmt.Sprintf("%s-%d.txt", start.Format("2006-01-02"), a.ID))
+		if err := os.WriteFile(path, []byte(s.Text()), 0o644); err != nil {
+			log.Fatal(err)
+		}
+		fmt.Println(path)
 	}
 }
 
