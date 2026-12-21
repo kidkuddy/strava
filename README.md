@@ -28,6 +28,8 @@ Leg raises
 x20                   # no weight = bodyweight
 Plank
 60s                   # timed set
+Running
+1200s 3800m           # timed set with a distance
 End 12:25PM
 ```
 
@@ -41,7 +43,7 @@ Start 20:30
 End 21:30
 ```
 
-`log` refuses a session that is already on Strava (same sport and start time).
+`log` takes several files and skips any session already on Strava (same sport and start time).
 
 Exercise names come from `gym.txt` (your names mapped to Strava's) or Strava's own name
 written with spaces (`goblet squat`). Add new machines to `gym.txt` and rebuild.

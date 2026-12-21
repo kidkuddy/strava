@@ -76,3 +76,23 @@ func TestParseClass(t *testing.T) {
 		t.Error("weights without exercises: no error")
 	}
 }
+
+func TestTimedAndDistanceSets(t *testing.T) {
+	s, err := ParseSession("2026-01-05.txt", "Start 18:00\nRunning\n1200s 3800m\n5 min\nRowing machine\n700m\nPlank generic\n60s left\nEnd 19:00")
+	if err != nil {
+		t.Fatal(err)
+	}
+	j, _ := json.Marshal(s.Workout().Sets)
+	want := `[{"exercise_type":"RUNNING","duration":1200,"distance":3800},{"exercise_type":"RUNNING","duration":300},` +
+		`{"exercise_type":"ROWING_MACHINE","distance":700},{"exercise_type":"PLANK_GENERIC","duration":60}]`
+	if string(j) != want || s.Description() != "Plank generic: 60s left" {
+		t.Errorf("got %s, %q", j, s.Description())
+	}
+}
+
+func TestPastMidnight(t *testing.T) {
+	s, err := ParseSession("2025-04-11.txt", "Sport Padel\nStart 23:13\nEnd 01:14")
+	if err != nil || s.End.Sub(s.Start).Minutes() != 121 {
+		t.Errorf("got %+v, %v", s, err)
+	}
+}
