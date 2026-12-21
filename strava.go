@@ -191,3 +191,40 @@ func upload(workout []byte, name, description, externalID, visibility string) in
 	}
 	return up.ActivityID
 }
+
+type Activity struct {
+	ID         int64  `json:"id"`
+	Name       string `json:"name"`
+	SportType  string `json:"sport_type"`
+	StartLocal string `json:"start_date_local"`
+	Elapsed    int    `json:"elapsed_time"`
+	Visibility string `json:"visibility"`
+}
+
+// activitiesSince returns your activities from t on, oldest first.
+func activitiesSince(t time.Time) []Activity {
+	var all []Activity
+	for page := 1; ; page++ {
+		var got []Activity
+		call("GET", fmt.Sprintf("/athlete/activities?after=%d&per_page=200&page=%d", t.Unix(), page), nil, "", &got)
+		if len(got) == 0 {
+			return all
+		}
+		all = append(all, got...)
+	}
+}
+
+// create posts a session without an exercise list (yoga, Pilates) as a manual activity.
+func create(s *Session, visibility string) int64 {
+	form := url.Values{
+		"name": {s.Title}, "sport_type": {s.Sport}, "description": {s.Description()},
+		"start_date_local": {s.Start.Format("2006-01-02T15:04:05Z")}, // local clock time; Strava ignores the Z
+		"elapsed_time":     {fmt.Sprint(int(s.End.Sub(s.Start).Seconds()))},
+	}
+	if visibility != "everyone" {
+		form.Set("visibility", visibility)
+	}
+	var a Activity
+	call("POST", "/activities", strings.NewReader(form.Encode()), "application/x-www-form-urlencoded", &a)
+	return a.ID
+}

@@ -63,3 +63,16 @@ func TestStravaNameWithSpaces(t *testing.T) {
 		t.Errorf("resolve = %q, %v", typ, err)
 	}
 }
+
+func TestParseClass(t *testing.T) {
+	s, err := ParseSession("2026-10-08-yoga.txt", "Sport Yoga\nNote First one back\nStart 20:30\nEnd 21:30")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.Title != "Evening Yoga" || s.Description() != "First one back" || s.Start.Format("2006-01-02 15:04") != "2026-10-08 20:30" {
+		t.Errorf("got %+v", s)
+	}
+	if _, err := ParseSession("2026-10-08.txt", "Start 20:30\nEnd 21:30"); err == nil {
+		t.Error("weights without exercises: no error")
+	}
+}
