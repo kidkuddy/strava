@@ -5,6 +5,7 @@
 //	strava ls --all [word]     every exercise Strava knows
 //	strava show FILE           parse a session file and print what would be uploaded
 //	strava log FILE            upload a session file to Strava
+//	strava recent [DATE]       list your Strava activities since DATE (default: last 30 days)
 //
 // Secrets live in ~/.config/strava/: app.json {"client_id", "client_secret"} from
 // https://www.strava.com/settings/api (Authorization Callback Domain: localhost), and tokens.json.
@@ -16,6 +17,7 @@ import (
 	"log"
 	"os"
 	"strings"
+	"time"
 )
 
 // Who sees uploaded sessions: everyone, followers_only or only_me.
@@ -26,7 +28,8 @@ const usage = `usage:
   strava ls [word]           your gym's exercise names
   strava ls --all [word]     every exercise Strava knows
   strava show FILE           print what would be uploaded
-  strava log FILE            upload a session to Strava`
+  strava log FILE            upload a session to Strava
+  strava recent [DATE]       list your activities since DATE (YYYY-MM-DD, default 30 days)`
 
 func main() {
 	log.SetFlags(0)
@@ -45,9 +48,32 @@ func main() {
 	case "log":
 		s := load(args[1])
 		show(s)
-		b, _ := json.Marshal(s.Workout())
-		id := upload(b, s.Title, s.Description(), s.ExternalID(), visibility)
+		// Strava can't delete through the API, so never post the same session twice.
+		for _, a := range activitiesSince(s.Start.Add(-time.Minute)) {
+			if a.SportType == s.Sport && strings.HasPrefix(a.StartLocal, s.Start.Format("2006-01-02T15:04")) {
+				log.Fatalf("already on Strava: https://www.strava.com/activities/%d", a.ID)
+			}
+		}
+		var id int64
+		if s.IsClass() {
+			id = create(s, visibility)
+		} else {
+			b, _ := json.Marshal(s.Workout())
+			id = upload(b, s.Title, s.Description(), s.ExternalID(), visibility)
+		}
 		fmt.Printf("https://www.strava.com/activities/%d\n", id)
+	case "recent":
+		since := time.Now().AddDate(0, 0, -30)
+		if args[1] != "" {
+			var err error
+			if since, err = time.ParseInLocation("2006-01-02", args[1], time.Local); err != nil {
+				log.Fatal(err)
+			}
+		}
+		for _, a := range activitiesSince(since) {
+			fmt.Printf("%s  %-15s %4d min  %-13s %d  %s\n", strings.Replace(a.StartLocal[:16], "T", " ", 1),
+				a.SportType, a.Elapsed/60, a.Visibility, a.ID, a.Name)
+		}
 	default:
 		log.Fatal(usage)
 	}
@@ -94,6 +120,10 @@ func lsAll(word string) {
 func show(s *Session) {
 	fmt.Printf("%s  %s-%s (%d min)  %q\n", s.Start.Format("Mon 2 Jan 2006"), s.Start.Format("15:04"),
 		s.End.Format("15:04"), int(s.End.Sub(s.Start).Minutes()), s.Title)
+	if s.IsClass() {
+		fmt.Println(s.Sport, s.Note)
+		return
+	}
 	var sets, reps int
 	var volume float64
 	for _, ex := range s.Exercises {

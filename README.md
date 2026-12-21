@@ -10,6 +10,7 @@ go build -o strava .
 ./strava ls --all row              # Strava's exercise names containing "row"
 ./strava show examples/2026-01-05.txt
 ./strava log  sessions/2026-12-18.txt
+./strava recent 2026-12-01         # your Strava activities since a date
 ```
 
 ## Session files
@@ -29,6 +30,18 @@ Plank
 60s                   # timed set
 End 12:25PM
 ```
+
+A class has no exercise list. For a second session on the same day, add a suffix to the
+file name, e.g. `2026-01-05-yoga.txt`:
+
+```
+Sport Yoga            # or Pilates, any Strava sport type
+Note Cold shower after
+Start 20:30
+End 21:30
+```
+
+`log` refuses a session that is already on Strava (same sport and start time).
 
 Exercise names come from `gym.txt` (your names mapped to Strava's) or Strava's own name
 written with spaces (`goblet squat`). Add new machines to `gym.txt` and rebuild.

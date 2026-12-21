@@ -21,8 +21,12 @@ import (
 //	x20                     (no weight: bodyweight)
 //	60s                     (timed set, e.g. plank)
 //	End 12:25PM
+//
+// A class has no exercises, just a sport: "Sport Yoga" (or Pilates, ...) with Start and End.
 type Session struct {
 	Title      string
+	Sport      string // Strava sport_type
+	Note       string // free text for the description
 	Start, End time.Time
 	Exercises  []Exercise
 }
@@ -41,8 +45,9 @@ type SetLine struct {
 
 var (
 	repsRe     = regexp.MustCompile(`(?i)^(?:(\d+(?:[.,]\d+)?)\s*kg\s*)?x\s*(\d+)\s*(.*)$`)
+	fileDateRe = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}`)
 	durationRe = regexp.MustCompile(`(?i)^(\d+)\s*(s|sec|min)\b\s*(.*)$`)
-	keyRe      = regexp.MustCompile(`(?i)^(title|date|start|end)\s+(.+)$`)
+	keyRe      = regexp.MustCompile(`(?i)^(title|date|sport|note|start|end)\s+(.+)$`)
 )
 
 func parseClock(day time.Time, s string) (time.Time, error) {
@@ -56,11 +61,10 @@ func parseClock(day time.Time, s string) (time.Time, error) {
 }
 
 func ParseSession(path, text string) (*Session, error) {
-	s := &Session{}
+	s := &Session{Sport: "WeightTraining"}
 	var date, start, end string
-	if d, err := time.Parse("2006-01-02", strings.TrimSuffix(filepath.Base(path), filepath.Ext(path))); err == nil {
-		date = d.Format("2006-01-02")
-	}
+	// "2026-12-18.txt", or "2026-12-18-yoga.txt" for a second session that day.
+	date = fileDateRe.FindString(filepath.Base(path))
 	for i, raw := range strings.Split(text, "\n") {
 		line := strings.TrimSpace(raw)
 		bad := func(err error) (*Session, error) { return nil, fmt.Errorf("%s line %d %q: %w", path, i+1, line, err) }
@@ -73,6 +77,10 @@ func ParseSession(path, text string) (*Session, error) {
 				s.Title = m[2]
 			case "date":
 				date = m[2]
+			case "sport":
+				s.Sport = m[2]
+			case "note":
+				s.Note = m[2]
 			case "start":
 				start = m[2]
 			case "end":
@@ -129,17 +137,20 @@ func ParseSession(path, text string) (*Session, error) {
 			return nil, fmt.Errorf("%s: %s has no sets", path, ex.Name)
 		}
 	}
-	if len(s.Exercises) == 0 {
-		return nil, fmt.Errorf("%s: no exercises", path)
+	if s.IsClass() == (len(s.Exercises) > 0) {
+		return nil, fmt.Errorf("%s: %s with %d exercises (weights need some, classes take none)", path, s.Sport, len(s.Exercises))
 	}
 	if s.Title == "" {
-		s.Title = defaultTitle(s.Start)
+		s.Title = partOfDay(s.Start) + " " + strings.Replace(s.Sport, "WeightTraining", "Weight Training", 1)
 	}
 	return s, nil
 }
 
-// defaultTitle mimics Strava's own naming.
-func defaultTitle(t time.Time) string {
+// IsClass is true for sessions without an exercise list (yoga, Pilates).
+func (s *Session) IsClass() bool { return s.Sport != "WeightTraining" }
+
+// partOfDay mimics Strava's own naming ("Evening Yoga").
+func partOfDay(t time.Time) string {
 	part := "Night"
 	switch h := t.Hour(); {
 	case h >= 5 && h < 12:
@@ -149,7 +160,7 @@ func defaultTitle(t time.Time) string {
 	case h >= 17 && h < 21:
 		part = "Evening"
 	}
-	return part + " Weight Training"
+	return part
 }
 
 // Workout is Strava's JSON strength upload format.
@@ -185,9 +196,12 @@ func (s *Session) Workout() Workout {
 	return w
 }
 
-// Description lists set notes ("Butterfly: 15kg x12 right"); empty when there are none.
+// Description is the session note, then set notes ("Butterfly: 15kg x12 right"); empty when there are none.
 func (s *Session) Description() string {
 	var lines []string
+	if s.Note != "" {
+		lines = append(lines, s.Note)
+	}
 	for _, ex := range s.Exercises {
 		for _, set := range ex.Sets {
 			if set.Note != "" {
