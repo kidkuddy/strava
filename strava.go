@@ -214,6 +214,12 @@ type Activity struct {
 	StartLocal  string `json:"start_date_local"` // local clock time with a misleading Z
 	Elapsed     int    `json:"elapsed_time"`
 	Visibility  string `json:"visibility"`
+	// From the activity list too; `strava sync --all` fills them in for activities cached before they were kept.
+	MovingTime int     `json:"moving_time"`
+	Distance   float64 `json:"distance"`             // meters
+	Elevation  float64 `json:"total_elevation_gain"` // meters
+	AvgHR      float64 `json:"average_heartrate,omitempty"`
+	MaxHR      float64 `json:"max_heartrate,omitempty"`
 }
 
 // activitiesAfter lists your activities that started after t (zero: all of them). Use the cache instead.
