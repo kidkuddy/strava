@@ -8,7 +8,9 @@
 //	strava describe FILE...    rewrite the description (note + BEGIN SETS block) of uploaded sessions
 //	strava pull DATE DIR       rebuild session files in DIR from Strava descriptions since DATE
 //	strava recent [DATE]       list cached activities since DATE (default: last 30 days)
-//	strava sync [--all]        cache activities added since the newest cached one (--all: refetch everything)
+//	strava sync [--all]        cache activities added since the newest cached one (--all: relist everything)
+//	strava activities [...]    every cached activity, with parsed sets; --json for programs
+//	strava stats --by KEY      totals by week, month, year, sport or exercise; --json for programs
 //
 // Reads come from a cache that never expires (cache.go); log and describe sync it first.
 //
@@ -38,7 +40,11 @@ const usage = `usage:
   strava describe FILE...    rewrite the Strava description of sessions already uploaded
   strava pull DATE DIR       rebuild session files from Strava descriptions since DATE
   strava recent [DATE]       list cached activities since DATE (YYYY-MM-DD, default 30 days)
-  strava sync [--all]        cache activities added since the last sync (--all: refetch everything)`
+  strava sync [--all]        cache activities added since the last sync (--all: relist everything)
+  strava activities [--since DATE] [--until DATE] [--sport A,B] [--json]
+                             every cached activity, with sets for weights sessions
+  strava stats --by week|month|year|sport|exercise [--since] [--until] [--sport] [--json]
+                             totals: activities, time, km, elevation, sets, reps, volume`
 
 func main() {
 	log.SetFlags(0)
@@ -73,6 +79,10 @@ func main() {
 			log.Fatal(err)
 		}
 		pull(since, args[2]) // from the cache: run `strava sync` first for the newest activities
+	case "activities":
+		activitiesCmd(os.Args[2:])
+	case "stats":
+		statsCmd(os.Args[2:])
 	case "sync":
 		sync(args[1] == "--all")
 	case "recent":

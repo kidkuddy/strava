@@ -88,6 +88,20 @@ check sees anything new, and write their own changes into the cache. An incremen
 only sees activities newer than the newest cached one: an old session added from the app
 or another machine needs `sync --all`.
 
+## Reading your data
+
+Both commands read only the cache (no API calls); run `./strava sync` first for anything new.
+
+```
+./strava activities [--since DATE] [--until DATE] [--sport Run,TrailRun] [--json]
+./strava stats --by week|month|year|sport|exercise [--since DATE] [--until DATE] [--sport ...] [--json]
+```
+
+`activities` lists every cached activity of any sport with time, distance, elevation and heart
+rate, plus the exercises and sets of weights sessions. `stats` totals them per group:
+activities, minutes, km, elevation, sets, reps, volume (kg x reps), and for `--by exercise`
+the heaviest set. Dates are local, `--until` is inclusive, sports are Strava sport types.
+
 ## Setup
 
 Create an app at https://www.strava.com/settings/api with Authorization Callback Domain

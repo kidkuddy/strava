@@ -12,7 +12,7 @@ import (
 
 // Reads come from a local copy of your activities that never expires: Strava allows 100 reads
 // per 15 minutes. `strava sync` adds what started after the newest cached activity; --all
-// refetches everything, for edits and deletions made in the app.
+// relists everything, for edits and deletions made in the app.
 // ponytail: one JSON file rewritten per change; a few thousand activities stay well under a MB.
 var cachePath = func() string {
 	d, _ := os.UserCacheDir()
@@ -78,17 +78,19 @@ func (c *Cache) newest() time.Time {
 	return t
 }
 
-// sync fetches activities that started after the newest cached one (all of them with all=true),
-// plus the description of each session-type activity, which only the per-activity call returns.
+// sync fetches activities that started after the newest cached one, plus the description of each
+// session-type activity, which only the per-activity call returns. all=true relists everything
+// (about 1 call per 200 activities), dropping deleted ones and refreshing names, times and
+// distances; cached descriptions are kept, since the CLI writes them itself.
 func sync(all bool) *Cache {
-	c := loadCache()
-	after := c.newest()
+	old := loadCache()
+	c, after := old, old.newest()
 	if all {
 		c, after = &Cache{Activities: map[int64]*Activity{}}, time.Time{}
 	}
 	added := 0
 	for _, a := range activitiesAfter(after) {
-		if old := c.Activities[a.ID]; old != nil {
+		if old := old.Activities[a.ID]; old != nil {
 			a.Description, a.Detailed = old.Description, old.Detailed
 		} else {
 			added++
